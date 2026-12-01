@@ -42,6 +42,8 @@ def model_configs():
     yield {"name": "nep", "cutoff_radial": 3., "cutoff_angular": 2.5,
            "n_max_radial": 2, "n_max_angular": 2, "basis_size_radial": 2,
            "basis_size_angular": 2, "l_max": [2, 0, 0, 0], "num_neurons": 4, "output_bias": 0.}
+    yield {"name": "soap", "descriptor": {"cutoff": 3., "sigma": .4, "n_max": 2, "l_max": 3},
+           "fitting": fitting}
 
 
 def build_for_test(config):
@@ -273,7 +275,12 @@ class WorkflowTest(unittest.TestCase):
                     saved = root/model_config['name']/'last.pt'
                     method = {'acsf': 'initialize_statistics', 'nep': 'calibrate_scaler'}.get(
                         model_config['name'], 'measure_normalization')
-                    with patch.object(type(model), method, side_effect=AssertionError('Repeated statistics')):
+                    check_statistics = (
+                        patch('abfml.workflows.train.energy_shifts', side_effect=AssertionError('Repeated statistics'))
+                        if model_config['name'] == 'soap'
+                        else patch.object(type(model), method, side_effect=AssertionError('Repeated statistics'))
+                    )
+                    with check_statistics:
                         run(path, resume=saved, epochs=1)
 
     def test_fine_tune_restarts_training_state(self):

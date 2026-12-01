@@ -40,9 +40,9 @@ class ModelModulesTest(unittest.TestCase):
             assert 'abfml.builtin' not in sys.modules
             import abfml.builtin
             assert set(MODEL_REGISTRY.names) == {
-                'acsf', 'deep_pot_se_e2_a', 'deep_pot_se_e2_r', 'deep_pot_se_e3', 'nep', 'lennard_jones'}
+                'acsf', 'deep_pot_se_e2_a', 'deep_pot_se_e2_r', 'deep_pot_se_e3', 'nep', 'lennard_jones', 'soap'}
             import abfml.builtin
-            assert len(MODEL_REGISTRY) == 6
+            assert len(MODEL_REGISTRY) == 7
         ''')])
 
     def test_config_parses_network_without_import_cycle(self):

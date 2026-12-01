@@ -10,6 +10,7 @@ from abfml.builtin.acsf import ACSFModel, ACSFConfig
 from abfml.builtin.deepse import DeepPotSE2AConfig, DeepPotSE2RConfig, DeepPotSE3Config, DeepPotSE2A, DeepPotSE2R, DeepPotSE3
 from abfml.builtin.lennard_jones import LennardJones, LennardJonesConfig
 from abfml.builtin.nep import NepConfig, NepModel
+from abfml.builtin.soap import SOAPConfig, SOAPModel
 
 
 class ModelRegistryTest(unittest.TestCase):
@@ -21,6 +22,7 @@ class ModelRegistryTest(unittest.TestCase):
             "deep_pot_se_e3": (DeepPotSE3, DeepPotSE3Config),
             "nep": (NepModel, NepConfig),
             "lennard_jones": (LennardJones, LennardJonesConfig),
+            "soap": (SOAPModel, SOAPConfig),
         }
         print("\n[ModelRegistry] Builtin models:", MODEL_REGISTRY.names)
         self.assertEqual(set(MODEL_REGISTRY.names), set(expected))
@@ -38,6 +40,7 @@ class ModelRegistryTest(unittest.TestCase):
             "deep_pot_se_e3": ("energy_shift", "std_mean"),
             "nep": ("q_scaler", "energy_zero"),
             "lennard_jones": (),
+            "soap": ("energy_shift",),
         }
         self.assertEqual(AtomicModel.required_statistics, ())
         for name, statistics in expected.items():

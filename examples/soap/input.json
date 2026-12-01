@@ -1,0 +1,58 @@
+{
+    "config_version": 1,
+    "common": {
+        "elements": ["Cu"],
+        "dtype": "float64",
+        "seed": 2026
+    },
+    "model": {
+        "name": "soap",
+        "descriptor": {
+            "cutoff": 6.0,
+            "sigma": 0.5,
+            "n_max": 4,
+            "l_max": 3,
+            "normalize": false
+        },
+        "fitting": {
+            "hidden_layers": [32, 32],
+            "activation": "tanh"
+        }
+    },
+    "data": {
+        "files": ["../data/test.extxyz"],
+        "format": "extxyz",
+        "split": {
+            "train": 0.8,
+            "valid": 0.2,
+            "seed": 2026
+        },
+        "loader": {
+            "batch_size": 2,
+            "neighbor_cache": "memory"
+        }
+    },
+    "training": {
+        "device": "cpu",
+        "epochs": 50,
+        "optimizer": {
+            "name": "adam",
+            "learning_rate": 0.001
+        }
+    },
+    "loss": {
+        "metric": "mse",
+        "label": ["energy", "forces", "virial"],
+        "start_weight": [1.0, 100.0, 0.1],
+        "limit_weight": [1.0, 100.0, 0.1]
+    },
+    "output": {
+        "dir": "results",
+        "model_filename": "model.pt",
+        "checkpoint": {
+            "save_every": 10,
+            "keep_best": true,
+            "monitor": "valid_loss"
+        }
+    }
+}

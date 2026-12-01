@@ -87,6 +87,7 @@ abfml check examples/acsf/results/best.pt
 | 研究内容 | 文档 |
 | --- | --- |
 | 原子中心对称函数 | [ACSF 描述符与配置](acsf.md) |
+| 高斯邻居密度功率谱 | [SOAP 描述符与配置](soap.md) |
 | 可学习环境嵌入 | [DeepPot-SE](deepse.md) |
 | 径向基与角向矩收缩 | [NEP](nep.md) |
 | 能量导数和张量约定 | [力与 Virial](mechanics.md) |

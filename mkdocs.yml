@@ -58,6 +58,7 @@ nav:
   - 模型与方法:
       - 自定义模型入门: custom.md
       - ACSF: acsf.md
+      - SOAP: soap.md
       - DeepPot-SE: deepse.md
       - NEP: nep.md
       - 力与 Virial: mechanics.md

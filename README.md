@@ -92,6 +92,7 @@ JSON 中的数据与输出路径相对**配置文件所在目录**解析，命�
 | 模型 | `model.name` | 实现方式 | 示例 |
 |---|---|---|---|
 | ACSF | `acsf` | 原子中心对称函数与神经网络 | [acsf](examples/acsf/input.json) |
+| SOAP | `soap` | 高斯邻居密度功率谱与神经网络 | [soap](examples/soap/input.json) |
 | DeepPot-SE e2_a | `deep_pot_se_e2_a` | 二体全坐标描述符 | [deepse2a](examples/deepse2a/input.json) |
 | DeepPot-SE e2_r | `deep_pot_se_e2_r` | 二体径向描述符 | [deepse2r](examples/deepse2r/input.json) |
 | DeepPot-SE e3 | `deep_pot_se_e3` | 三体描述符 | [deepse3](examples/deepse3/input.json) |

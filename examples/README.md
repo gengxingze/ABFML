@@ -5,6 +5,7 @@
 | 目录 | model.name | 描述子 | 当前默认输出（相对项目根目录） |
 |---|---|---|---|
 | acsf | acsf | 高斯径向、窄角向与宽角向 | `examples/acsf/results/` |
+| soap | soap | 高斯邻居密度的元素分辨功率谱 | `examples/soap/results/` |
 | deepse2a | deep_pot_se_e2_a | 二体全坐标，含 m2=8 | `examples/deepse2a/results/` |
 | deepse2r | deep_pot_se_e2_r | 二体径向，无 m2 | `examples/deepse2r/results/` |
 | deepse3 | deep_pot_se_e3 | 三体角向，无 m2 | `examples/deepse3/results/` |
@@ -14,6 +15,7 @@
 
 ```bash
 abfml train examples/acsf/input.json
+abfml train examples/soap/input.json
 abfml train examples/deepse2a/input.json
 abfml train examples/deepse2r/input.json
 abfml train examples/deepse3/input.json
