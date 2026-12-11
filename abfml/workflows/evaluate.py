@@ -66,8 +66,7 @@ def evaluate(source, files, *, output_dir=None, batch_size=1, device="cpu", dtyp
     """
     started = perf_counter()
     model = load_model(source, device=device, dtype=dtype)
-    parameter = next(model.parameters(), None)
-    dtype = parameter.dtype if parameter is not None else (dtype or torch.float64)
+    dtype = model.floating_dtype(dtype or torch.float64)
     logger.info("Evaluation | Model: %s | Device: %s | Precision: %s | Batch size: %d",
                 type(model).__name__, device, dtype, batch_size)
     logger.info("Input: %s", files)
@@ -94,9 +93,7 @@ def evaluate_dataset(model, dataset, *, output_dir=None, batch_size=1, device="c
     """
     model.eval()
     if dtype is None:
-        floating = next((value for value in (*model.parameters(), *model.buffers())
-                         if value.is_floating_point()), None)
-        dtype = floating.dtype if floating is not None else torch.float64
+        dtype = model.floating_dtype(torch.float64)
     if not len(dataset):
         raise ValueError("Cannot evaluate an empty dataset")
     loader = create_dataloader(dataset, provider, model=model, batch_size=batch_size,

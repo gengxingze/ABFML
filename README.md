@@ -98,6 +98,7 @@ JSON 中的数据与输出路径相对**配置文件所在目录**解析，命�
 | DeepPot-SE e3 | `deep_pot_se_e3` | 三体描述符 | [deepse3](examples/deepse3/input.json) |
 | NEP | `nep` | 径向、角向描述符与拟合网络 | [nep](examples/nep/input.json) |
 | Lennard-Jones | `lennard_jones` | 解析双体势 | [lj](examples/lj/input.json) |
+| ZBL | `zbl` | 通用短程核排斥，可单独计算或叠加到局域能量模型 | [用法](docs/manual.md#55-通用-zbl-短程排斥) |
 | 谐振对势 | `harmonic_pair` | 自定义模型的最小示例 | [harmonic.py](examples/harmonic/harmonic.py) |
 
 内置模型用于提供可运行的起点和比较基线。模型公式与数值约定见[模型理论](docs/theory.md)，

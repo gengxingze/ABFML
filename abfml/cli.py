@@ -95,6 +95,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     _plot_parser(subparsers.add_parser("plot", help="Analyze labels, predictions, neighbors, and descriptors"))
 
+    convert = subparsers.add_parser("convert", help="Convert NEP potentials between ABFML and GPUMD")
+    directions = convert.add_subparsers(dest="direction", required=True)
+    to_gpumd = directions.add_parser("to-gpumd", help="Write a GPUMD NEP4 text potential")
+    to_gpumd.add_argument("source", help="ABFML NEP model file or checkpoint")
+    to_gpumd.add_argument("destination", help="Output GPUMD potential file (e.g. nep.txt)")
+    to_gpumd.add_argument("--max-neighbors", type=int, nargs=2, metavar=("RADIAL", "ANGULAR"),
+                          help="Radial and angular neighbor capacities to write in the GPUMD header")
+    from_gpumd = directions.add_parser("from-gpumd", help="Write an ABFML NEP model file")
+    from_gpumd.add_argument("source", help="GPUMD NEP4 text potential")
+    from_gpumd.add_argument("destination", help="Output ABFML model file (e.g. model.pt)")
+
     train = subparsers.add_parser("train", help="Train, resume, or fine-tune a model")
     train.add_argument("config", help="JSON configuration file")
     source = train.add_mutually_exclusive_group()
@@ -134,6 +145,18 @@ def main(argv: Sequence[str] | None = None) -> None:
             _run_plot(args)
         except ValueError as error:
             parser.error(str(error))
+    elif args.command == "convert":
+        from abfml.tools.nep_conversion import export_gpumd_nep, import_gpumd_nep
+
+        try:
+            if args.direction == "to-gpumd":
+                limits = tuple(args.max_neighbors) if args.max_neighbors is not None else None
+                export_gpumd_nep(args.source, args.destination, max_neighbors=limits)
+            else:
+                import_gpumd_nep(args.source, args.destination)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Wrote {args.destination}")
     elif args.command == "train":
         run(
             args.config,

@@ -43,6 +43,7 @@ flowchart LR
 | DeepPot-SE 三体型 | `deep_pot_se_e3` | `examples/deepse3/` |
 | NEP | `nep` | `examples/nep/` |
 | Lennard-Jones | `lennard_jones` | `examples/lj/` |
+| ZBL | `zbl` | [独立计算和组合用法](#55-通用-zbl-短程排斥) |
 | 自定义谐振对势 | `harmonic_pair` | `examples/harmonic/` |
 
 不同模型需要的描述符和网络参数不同，请以各自示例配置为起点，公式见[模型理论](theory.md)。
@@ -142,6 +143,8 @@ write("sample.extxyz", atoms, format="extxyz")
 
 内部流程为 `ASEReader → AtomicDataset → StructureCollator → ModelInput`。变长结构展平存储，近邻采用 CSR 表示；需要固定邻居维度的模型再获得 Dense 视图。`neighbor_cache="memory"` 可复用固定结构的近邻，代价是额外内存，不适合无界增长的数据规模。
 
+从一个中心的邻居列表到 CSR 边区间和稠密槽位的完整示例，见[近邻组织图解](architecture.md#近邻组织)。
+
 ## 5. 配置和训练模型
 
 ### 5.1 配置结构
@@ -215,6 +218,41 @@ abfml train input.json --fine-tune runs/manual/best.pt --epochs 10
 训练结束自动绘制 `loss.png`。训练和验证的合计结构数 **小于 500,000** 时，用最佳检查点生成一张 `parity.png`，同标签 Train/Valid 共用子图；不另存训练/验证预测文件。达到阈值时跳过预测组图，仍计算最终汇总指标。没有可用最佳检查点时使用最终权重，具体以日志为准。
 
 更多配置与恢复约束见[工作流说明](workflows.md)，ACSF 参数见[ACSF 专题](acsf.md)。
+
+### 5.4 ABFML 与 GPUMD 的 NEP4 势文件互转
+
+ABFML 可以把训练好的 NEP 模型导出给 GPUMD 做分子动力学，也可以导入已有的 GPUMD 势，在 ABFML 或 ASE 中使用。转换直接读取势参数，无需训练数据或重新拟合。
+
+| 方向 | 输入文件 | 命令 |
+| --- | --- | --- |
+| ABFML → GPUMD | ABFML 的 NEP 模型 `model.pt`，或训练检查点 `best.pt`、`last.pt` | `abfml convert to-gpumd model.pt nep.txt` |
+| GPUMD → ABFML | 首行以 `nep4` 或 `nep4_zbl` 开头的经典 GPUMD 势文件 | `abfml convert from-gpumd nep.txt imported.pt` |
+
+导出的 `nep.txt` 可在 GPUMD 的 `run.in` 中用 `potential nep.txt` 加载。[GPUMD 势文件加载说明](https://gpumd.org/gpumd/input_parameters/potential.html)
+
+导入得到的 `imported.pt` 是双精度推理模型，可运行 `abfml check imported.pt` 检查力和应力与能量有限差分的一致性。要核对往返转换的数值，可在同一组结构上分别运行原模型和导入模型，逐结构比较能量、力与 virial。
+
+转换支持 GPUMD v5.9.1 的经典单隐层 `nep4` 和通用 `nep4_zbl`，三体角向阶数最高为 `L=8`。各元素共用一对 NEP 截断半径，径向截断须大于或等于角向截断。GPUMD 用角向邻居表计算 ZBL，因此互转时 ZBL 外截断也须在角向截断以内。Python 用法见[势文件转换工具](../abfml/tools/README.md#nep-势文件互转)。
+
+### 5.5 通用 ZBL 短程排斥
+
+在使用外部 CSR 邻居表并从能量自动求力的局域势中，可在已有的 `model` 对象内加入 `"zbl": {"cutoff": 2.0}`。省略该字段即可关闭。训练直接用合计能量、力和 virial 对照原始标签。
+
+半径单位为 Å。`cutoff` 是 ZBL 外截断，`inner_cutoff` 默认为其一半。内截断以内加入完整的屏蔽库仑排斥，两截断之间以半余弦衰减。ZBL 复用主模型的邻居表，外截断超过主模型截断时报错，超过 2.5 Å 时提示警告。
+
+独立的固定参数 ZBL 势可直接用于 ASE 计算。例如，构造 Cu 势并保存为模型文件：
+
+```python
+import abfml.builtin
+from abfml.core.registry import build_model
+from abfml.interfaces.ase import ABFMLCalculator
+from abfml.serialization import save_model
+
+options = {"name": "zbl", "cutoff": 2.0}
+model = build_model("zbl", type_map=[29], cutoff=2.0)
+calc = ABFMLCalculator(model)
+save_model("zbl.pt", model, {"common": {"elements": ["Cu"]}, "model": options})
+```
 
 ## 6. 模型评估与误差解释
 

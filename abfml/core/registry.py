@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from abfml.core.model import AtomicModel
+
+if TYPE_CHECKING:
+    from abfml.builtin.zbl import ZBLConfig
 
 
 class ModelConfig(Protocol):
@@ -35,11 +38,23 @@ class ModelSpec:
     config: type[ModelConfig] | None = None
 
     def build(self, *args: Any, **kwargs: Any) -> AtomicModel:
+        correction = kwargs.pop("zbl", None)
         model = self.builder(*args, **kwargs)
         if not isinstance(model, AtomicModel):
             raise TypeError(
                 f"Model builder returned {type(model).__name__}, expected AtomicModel"
             )
+        if correction is not None:
+            from abfml.builtin.zbl import ZBLConfig, ZBLModel, ZBLRepulsion
+
+            if isinstance(model, ZBLModel):
+                raise ValueError("A standalone ZBL model already includes the repulsion")
+            if (model.geometry_mode, model.neighbor_mode, model.force_mode) != ("local", "external", "autograd"):
+                raise ValueError("ZBL requires a local energy model with external CSR neighbors and autograd forces")
+            if not isinstance(correction, ZBLConfig):
+                correction = ZBLConfig.from_dict(correction, type_map=model.type_map or (), path="model.zbl")
+            correction.check_model_cutoff(model.cutoff)
+            model.zbl = ZBLRepulsion(correction.cutoff, correction.inner_cutoff)
         return model
 
 
@@ -75,7 +90,7 @@ class ModelRegistry:
         return self._specs[name]
 
     def create(self, name: str, *args: Any, **kwargs: Any) -> AtomicModel:
-        """Build a registered model, passing arguments unchanged to its builder."""
+        """Build a registered model, including any shared ZBL option."""
         return self.get(name).build(*args, **kwargs)
 
 
@@ -96,6 +111,19 @@ def build_model(name: str, *args: Any, **kwargs: Any) -> AtomicModel:
     return MODEL_REGISTRY.create(name, *args, **kwargs)
 
 
+@dataclass(frozen=True)
+class _ModelWithZBL:
+    base: ModelConfig
+    zbl: ZBLConfig
+
+    @property
+    def cutoff(self):
+        return self.base.cutoff
+
+    def model_kwargs(self):
+        return {**self.base.model_kwargs(), "zbl": self.zbl}
+
+
 def parse_options(
     raw: Mapping, *, type_map: tuple[int, ...]
 ) -> ModelConfig:
@@ -112,4 +140,14 @@ def parse_options(
     config_class = MODEL_REGISTRY.get(name).config
     if config_class is None:
         raise ConfigError("model.name", f"model '{name}' has no configuration parser")
+    if "zbl" in raw:
+        from abfml.builtin.zbl import ZBLConfig
+
+        if name == "zbl":
+            raise ConfigError("model.zbl", "standalone ZBL already includes the repulsion")
+        options = dict(raw)
+        correction = ZBLConfig.from_dict(options.pop("zbl"), type_map=type_map, path="model.zbl")
+        base = config_class.from_dict(options, type_map=type_map, path="model")
+        correction.check_model_cutoff(base.cutoff)
+        return _ModelWithZBL(base, correction)
     return config_class.from_dict(raw, type_map=type_map, path="model")

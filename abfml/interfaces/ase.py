@@ -17,8 +17,7 @@ class ABFMLCalculator(Calculator):
     def __init__(self, model, *, device="cpu", dtype=None, **kwargs):
         super().__init__(**kwargs)
         self.model = load_model(model, device=device, dtype=dtype)
-        parameter = next(self.model.parameters(), None)
-        self.dtype = parameter.dtype if parameter is not None else (dtype or torch.float64)
+        self.dtype = self.model.floating_dtype(dtype or torch.float64)
         self.device = torch.device(device)
         capabilities = self.model.capabilities
         mapping = {"energy": "energy", "atomic_energies": "energies", "forces": "forces", "virial": "stress"}

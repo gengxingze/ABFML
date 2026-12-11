@@ -8,8 +8,8 @@ Following GPUMD and Chapter 5 of Molecular Dynamics Simulation:
 5. Contract moments into three-, four-, and five-body invariants.
 6. Multiply descriptors by q_scaler and apply species-specific tanh MLPs.
 
-Implemented channels are radial q_n, three-body q_nl, four-body q_222/q_112, and five-body
-q_1111. Nonzero q_123/q_233/q_134 settings raise errors; ZBL is not implemented. Multiple hidden
+Implemented channels are radial q_n, three-body q_nl through L=8, four-body q_222/q_112, and five-body
+q_1111. Nonzero q_123/q_233/q_134 settings raise errors. Multiple hidden
 layers are a framework extension; network_size=[H] matches the standard GPUMD architecture.
 
 GPUMD/TorchNEP conventions determine Chebyshev bases, real-basis component order, high-body
@@ -37,8 +37,9 @@ from abfml.builtin.functions import type_lookup
 
 
 # These constants follow GPUMD's unnormalized real-harmonic contraction coefficients;
-# their order must match the basis components. C3B covers L=1..4 three-body terms;
-# the remaining arrays cover q_222, q_1111, and q_112, respectively.
+# their order must match the basis components. Preserve the original L=1..4
+# constants for existing models. The remaining arrays cover q_222, q_1111, and q_112.
+MAX_ANGULAR_ORDER = 8
 C3B = [
     0.238732414637843, 0.119366207318922, 0.119366207318922,
     0.099471839432435, 0.596831036594608, 0.596831036594608,
@@ -65,6 +66,39 @@ C4B2 = [
     0.041240326273270,
     0.082480652546540,
 ]
+
+
+def _higher_harmonic_tables():
+    """Build the GPUMD real-harmonic polynomials and contraction weights for L=5..8.
+
+    Removing the common integer factor from 2^L * d^m P_L(z)/dz^m
+    gives each polynomial in GPUMD's normalization. Store only the nonzero
+    coefficients, in descending powers spaced by two.
+    """
+    polynomials = []
+    weights = []
+    for degree in range(5, MAX_ANGULAR_ORDER + 1):
+        rows = []
+        for m in range(degree + 1):
+            coefficients = []
+            for h in range((degree - m) // 2 + 1):
+                power = degree - 2 * h - m
+                denominator = math.factorial(h) * math.factorial(degree - h) * math.factorial(power)
+                coefficient = math.factorial(2 * degree - 2 * h) // denominator
+                coefficients.append((-1) ** h * coefficient)
+            divisor = math.gcd(*coefficients)
+            rows.append(tuple(c // divisor for c in coefficients))
+            normalization = (2 * degree + 1) / (4 * math.pi)
+            normalization *= math.factorial(degree - m) / math.factorial(degree + m)
+            weight = normalization * (divisor / 2**degree) ** 2
+            weights.append(weight)
+            if m > 0:
+                weights.append(weight)  # Real and imaginary components share a weight.
+        polynomials.append(tuple(rows))
+    return tuple(polynomials), weights
+
+
+_HIGHER_POLYNOMIALS, _HIGHER_C3B = _higher_harmonic_tables()
 
 
 class NepDescriptorRange(nn.Module):
@@ -134,14 +168,14 @@ def angular_basis(
     factor when computing S_nlm in descriptor().
     
     Concatenate L blocks excluding L=0: L=1 gives (z,x,y); L=2 gives (3z^2-1,xz,yz,x^2-y^2,2xy);
-    L=3/4 add seven/nine terms from Eqs. (5.44)-(5.59). Input is [E,3], output
+    Higher orders use the same m=0, Re(m=1), Im(m=1), ... ordering. Input is [E,3], output
     [E,(l_max+1)^2-1]. Component order and unnormalized coefficients must match C3B/C4B/C5B/C4B2
     to reproduce GPUMD/TorchNEP contractions.
     """
     if l_max < 1:
         return unit_vectors.new_zeros(unit_vectors.shape[0], 0)
-    if l_max > 4:
-        raise ValueError("This NEP implementation supports l_max <= 4")
+    if l_max > MAX_ANGULAR_ORDER:
+        raise ValueError(f"This NEP implementation supports l_max <= {MAX_ANGULAR_ORDER}")
     x = unit_vectors[:, 0]
     y = unit_vectors[:, 1]
     z = unit_vectors[:, 2]
@@ -174,6 +208,24 @@ def angular_basis(
             x2my2 * x2my2 - 4.0 * x2 * y2,
             4.0 * x * y * x2my2,
         ])
+    if l_max > 4:
+        # Powers of x+iy give the azimuthal factors without angles or pole singularities.
+        real_powers, imag_powers = [x], [y]
+        for m in range(2, l_max + 1):
+            real, imag = real_powers[-1], imag_powers[-1]
+            real_powers.append(x * real - y * imag)
+            imag_powers.append(y * real + x * imag)
+        for degree in range(5, l_max + 1):
+            for m, coefficients in enumerate(_HIGHER_POLYNOMIALS[degree - 5]):
+                factor = coefficients[0]
+                for coefficient in coefficients[1:]:
+                    factor = factor * z2 + coefficient
+                if (degree - m) % 2:
+                    factor = factor * z
+                if m == 0:
+                    components.append(factor)
+                else:
+                    components.extend([factor * real_powers[m - 1], factor * imag_powers[m - 1]])
     return torch.stack(components, dim=-1)
 
 
@@ -262,8 +314,8 @@ class NepModel(AtomicModel):
     Block order is radial, three-body, optional q_222, optional q_1111, and optional q_112;
     q_scaler and fitting columns follow this order. compute() forms raw q, scales it, applies
     the center-species MLP, and subtracts a shared trainable output_bias. num_neurons=H and
-    network_size=[H] are equivalent but mutually exclusive. ZBL and unsupported higher-body
-    channels are not implemented.
+    network_size=[H] are equivalent but mutually exclusive. Optional universal ZBL is
+    added by AtomicModel before it derives forces and virials.
     """
 
     required_statistics: tuple[str, ...] = ("q_scaler", "energy_zero")
@@ -346,8 +398,8 @@ class NepModel(AtomicModel):
             raise ValueError("n_max values must be non-negative")
         if basis_size_radial < 0 or basis_size_angular < 0:
             raise ValueError("basis_size values must be non-negative")
-        if not l_max or l_max[0] < 0 or l_max[0] > 4:
-            raise ValueError("l_max[0] must be between 0 and 4")
+        if not l_max or not 0 <= l_max[0] <= MAX_ANGULAR_ORDER:
+            raise ValueError(f"l_max[0] must be between 0 and {MAX_ANGULAR_ORDER}")
         if len(l_max) > 4 and any(value > 0 for value in l_max[4:]):
             raise ValueError("q_123, q_233, and q_134 are not implemented")
         self.num_types = len(type_map)
@@ -388,7 +440,9 @@ class NepModel(AtomicModel):
         ))
         nn.init.normal_(self.radial_coefficients, std=0.1)
         nn.init.normal_(self.angular_coefficients, std=0.1)
-        self.register_buffer("c3b", torch.tensor(C3B, dtype=torch.float64))
+        # All existing L<=4 checkpoints store the full 24-entry buffer.
+        c3b = C3B if self.l_max_3b <= 4 else (C3B + _HIGHER_C3B)[:self.num_lm]
+        self.register_buffer("c3b", torch.tensor(c3b, dtype=torch.float64))
         self.register_buffer("c4b", torch.tensor(C4B, dtype=torch.float64))
         self.register_buffer("c5b", torch.tensor(C5B, dtype=torch.float64))
         self.register_buffer("c4b2", torch.tensor(C4B2, dtype=torch.float64))
@@ -491,65 +545,71 @@ class NepModel(AtomicModel):
                 self.num_lm,
             ).index_add(0, angular_slots, edge_s_nlm)
 
-            # Eq. (5.34): q_nl^i = sum_m C_lm (S_nlm^i)^2.
-            # The m=0 term occurs once; paired real/imaginary components carry a factor of two.
-            # GPUMD real-basis normalization coefficients are expanded into c3b.
-            angular_parts: List[torch.Tensor] = []
-            offset = 0
-            for angular_order in range(1, self.l_max_3b + 1):
-                width = 2 * angular_order + 1
-                c_lm = self.c3b[offset:offset + width]
-                squared_s_nlm = s_nlm[:, :, offset:offset + width].square()
-                invariant = c_lm[0] * squared_s_nlm[:, :, 0]
-                invariant = invariant + 2.0 * (
-                    c_lm[1:] * squared_s_nlm[:, :, 1:]
-                ).sum(dim=-1)
-                angular_parts.append(invariant)
-                offset += width
-            three_body = torch.stack(angular_parts, dim=-1).transpose(1, 2).reshape(
-                n_centers,
-                self.angular_channels * self.l_max_3b,
-            )
-            parts.append(three_body)
-
-            # Use the real-component indices of S_nlm from the reference, for example:
-            # s10=S_n10、s11r=S_n11、s11i=S_n12、s20=S_n20。
-            if self.has_q_1111 or self.has_q_112:
-                s10, s11r, s11i = s_nlm[:, :, :3].unbind(-1)
-            if self.has_q_222 or self.has_q_112:
-                s20, s21r, s21i, s22r, s22i = s_nlm[:, :, 3:8].unbind(-1)
-            if self.has_q_222:
-                # Eq. (5.78): q_n222 contracts three L=2 moments S_n2m using Wigner 3j;
-                # c222 stores fixed coefficients after expanding and combining real components.
-                c222 = self.c4b
-                parts.append(
-                    c222[0] * s20.pow(3)
-                    + c222[1] * s20 * (s21r.square() + s21i.square())
-                    + c222[2] * s20 * (s22r.square() + s22i.square())
-                    + c222[3] * s22r * (s21i.square() - s21r.square())
-                    + c222[4] * s21r * s21i * s22i
-                )
-            if self.has_q_1111:
-                # Eq. (5.79): let S0=S_n10^2 and S1=S_n11^2+S_n12^2, then
-                # q_n1111 = 21/(80*pi^2)*S0^2
-                #           + 21/(40*pi^2)*S0*S1 + 21/(80*pi^2)*S1^2。
-                c1111 = self.c5b
-                s0sq = s10.square()
-                s1sq = s11r.square() + s11i.square()
-                parts.append(c1111[0] * s0sq.square() + c1111[1] * s0sq * s1sq + c1111[2] * s1sq.square())
-            if self.has_q_112:
-                # NEP4 four-body q_n112 contracts two L=1 moments with one L=2 moment,
-                # forming a rotational invariant under the general four-body definition in Eq. (5.74).
-                c112 = self.c4b2
-                parts.append(
-                    c112[0] * s10.square() * s20
-                    + c112[1] * s10 * (s11r * s21r + s11i * s21i)
-                    + c112[2] * s20 * (s11r.square() + s11i.square())
-                    + c112[3] * s22r * (s11r.square() - s11i.square())
-                    + c112[4] * s11r * s11i * s22i
-                )
+            parts.extend(self._angular_invariants(s_nlm))
         return torch.cat(parts, dim=-1)
 
+
+    def _angular_invariants(self, s_nlm: torch.Tensor) -> list[torch.Tensor]:
+        """Contract angular moments without depending on neighbor storage."""
+        parts = []
+        # Eq. (5.34): q_nl^i = sum_m C_lm (S_nlm^i)^2.
+        # The m=0 term occurs once; paired real/imaginary components carry a factor of two.
+        # GPUMD real-basis normalization coefficients are expanded into c3b.
+        angular_parts: List[torch.Tensor] = []
+        offset = 0
+        for angular_order in range(1, self.l_max_3b + 1):
+            width = 2 * angular_order + 1
+            c_lm = self.c3b[offset:offset + width]
+            squared_s_nlm = s_nlm[:, :, offset:offset + width].square()
+            invariant = c_lm[0] * squared_s_nlm[:, :, 0]
+            invariant = invariant + 2.0 * (
+                c_lm[1:] * squared_s_nlm[:, :, 1:]
+            ).sum(dim=-1)
+            angular_parts.append(invariant)
+            offset += width
+        three_body = torch.stack(angular_parts, dim=-1).transpose(1, 2).reshape(
+            s_nlm.shape[0],
+            self.angular_channels * self.l_max_3b,
+        )
+        parts.append(three_body)
+
+        # Use the real-component indices of S_nlm from the reference, for example:
+        # s10=S_n10、s11r=S_n11、s11i=S_n12、s20=S_n20。
+        if self.has_q_1111 or self.has_q_112:
+            s10, s11r, s11i = s_nlm[:, :, :3].unbind(-1)
+        if self.has_q_222 or self.has_q_112:
+            s20, s21r, s21i, s22r, s22i = s_nlm[:, :, 3:8].unbind(-1)
+        if self.has_q_222:
+            # Eq. (5.78): q_n222 contracts three L=2 moments S_n2m using Wigner 3j;
+            # c222 stores fixed coefficients after expanding and combining real components.
+            c222 = self.c4b
+            parts.append(
+                c222[0] * s20.pow(3)
+                + c222[1] * s20 * (s21r.square() + s21i.square())
+                + c222[2] * s20 * (s22r.square() + s22i.square())
+                + c222[3] * s22r * (s21i.square() - s21r.square())
+                + c222[4] * s21r * s21i * s22i
+            )
+        if self.has_q_1111:
+            # Eq. (5.79): let S0=S_n10^2 and S1=S_n11^2+S_n12^2, then
+            # q_n1111 = 21/(80*pi^2)*S0^2
+            #           + 21/(40*pi^2)*S0*S1 + 21/(80*pi^2)*S1^2。
+            c1111 = self.c5b
+            s0sq = s10.square()
+            s1sq = s11r.square() + s11i.square()
+            parts.append(c1111[0] * s0sq.square() + c1111[1] * s0sq * s1sq + c1111[2] * s1sq.square())
+        if self.has_q_112:
+            # NEP4 four-body q_n112 contracts two L=1 moments with one L=2 moment,
+            # forming a rotational invariant under the general four-body definition in Eq. (5.74).
+            c112 = self.c4b2
+            parts.append(
+                c112[0] * s10.square() * s20
+                + c112[1] * s10 * (s11r * s21r + s11i * s21i)
+                + c112[2] * s20 * (s11r.square() + s11i.square())
+                + c112[3] * s22r * (s11r.square() - s11i.square())
+                + c112[4] * s11r * s11i * s22i
+            )
+        return parts
 
     def set_scaler(self, q_min: torch.Tensor, q_max: torch.Tensor) -> None:
         """Update multiplicative scaling from per-channel descriptor ranges."""
@@ -643,8 +703,8 @@ class NepConfig:
         l_max = int_list(raw.get("l_max"), f"{path}.l_max")
         if not l_max:
             raise ConfigError(f"{path}.l_max", "must be a non-empty list")
-        if not 0 <= l_max[0] <= 4:
-            raise ConfigError(f"{path}.l_max", "l_max[0] must be between 0 and 4")
+        if not 0 <= l_max[0] <= MAX_ANGULAR_ORDER:
+            raise ConfigError(f"{path}.l_max", f"l_max[0] must be between 0 and {MAX_ANGULAR_ORDER}")
         if len(l_max) > 4:
             raise ConfigError(f"{path}.l_max", "at most 4 entries are supported")
         if any(value < 0 for value in l_max):

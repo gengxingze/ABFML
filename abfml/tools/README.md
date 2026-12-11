@@ -1,9 +1,35 @@
-# MLFF 分析工具
+# MLFF 分析与势文件转换工具
 
-所有命令统一由 `abfml/cli.py` 提供：`abfml plot ...`，或 `python -m abfml plot ...`。
-工具不读取 input.json，输入文件、模型和分析参数通过命令或函数参数传入。
+`abfml plot` 用于分析数据与模型，`abfml convert` 用于转换势文件。也可以用 `python -m abfml` 调用同一命令。输入文件及参数直接传给命令或 Python 函数。
 
-## 输出约定
+## NEP 势文件互转
+
+将 ABFML 的 NEP 模型或训练检查点导出为 GPUMD 的 `nep.txt`，可用于分子动力学模拟。导入 GPUMD 势时会生成双精度的 ABFML 标准模型文件，可以直接运行 `abfml evaluate` 或交给 ASE 计算器。两种转换都直接使用已有参数，无需训练数据。[GPUMD 的 nep.txt 说明](https://gpumd.org/nep/output_files/nep_txt.html)
+
+以训练 `examples/nep/input.json` 后生成的最佳检查点为例，在项目根目录执行以下命令。
+
+```powershell
+abfml convert to-gpumd examples/nep/results/best.pt nep.txt
+abfml convert from-gpumd nep.txt imported.pt
+abfml evaluate imported.pt examples/data/test.extxyz
+```
+
+Python 接口执行相同的转换。
+
+```python
+from abfml.tools import export_gpumd_nep, import_gpumd_nep
+
+export_gpumd_nep("examples/nep/results/best.pt", "nep.txt")
+import_gpumd_nep("nep.txt", "imported.pt")
+```
+
+**格式范围**覆盖 GPUMD v5.9.1 经典 `nep4` 和通用 `nep4_zbl` 能量势。后者保留 `zbl <inner> <outer>` 两个全局半径，并要求 ZBL 外截断不超过角向截断。拟合网络使用单个 tanh 隐层，各元素共用径向和角向截断，径向截断大于或等于角向截断。转换器会拒绝按元素对定义参数的 flexible ZBL、typewise ZBL 和多隐层模型。
+
+三体角向阶数最高为 `L=8`，可与 \(q_{222}\)、\(q_{1111}\)、\(q_{112}\) 通道组合。GPUMD v5.9.1 的计算内核最多容纳 90 个角向描述子、103 个总描述子。转换时会校验这些上限，并按原文件的元素顺序映射各元素的网络和各元素对的系数。[GPUMD 角向实现与维度上限](https://github.com/brucefan1983/GPUMD/blob/v5.9.1/src/utilities/nep_utilities.cuh)
+
+**邻居容量**写在 GPUMD 文件的 `cutoff` 行，依次为径向容量和角向容量。导出原生 ABFML 模型时默认使用 200 和 100。如果模型来自 GPUMD，则沿用导入时的容量。可按模拟体系的最大邻居数显式指定，例如 `--max-neighbors 240 120`，对应 Python 参数 `max_neighbors=(240, 120)`。
+
+## 绘图输出约定
 
 - 默认：在当前目录保存一张 300 dpi PNG 组图，并在终端打印统计表；不导出 CSV / NPZ。
 - `--output`：额外导出数值文件，仍保存到当前目录。

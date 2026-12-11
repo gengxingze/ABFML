@@ -1,4 +1,4 @@
-"""MLFF analysis entry points; import plotting libraries only when needed."""
+"""Analysis and potential conversion tools with on-demand imports."""
 
 from importlib import import_module
 
@@ -12,6 +12,8 @@ _EXPORTS = {
     "read_pairs": "parity",
     "plot_neighbors": "coordination",
     "plot_descriptors": "projection",
+    "export_gpumd_nep": "nep_conversion",
+    "import_gpumd_nep": "nep_conversion",
 }
 __all__ = list(_EXPORTS)
 

@@ -2,7 +2,9 @@
 
 import importlib.util
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import torch
 
@@ -43,25 +45,50 @@ def _load_model_modules(config, module_files_map=None) -> None:
             spec.loader.exec_module(module)
 
 
+@contextmanager
+def atomic_output(path, *, binary=True):
+    """Publish a complete file via a unique temporary file on the same filesystem."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.parent / f".abfml-{uuid4().hex}.tmp"
+    stream = temporary.open("xb") if binary else temporary.open("x", encoding="utf-8", newline="\n")
+    try:
+        with stream:
+            yield stream
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def save_model(path, model: AtomicModel, config: dict) -> None:
     """Save inference configuration and state without training data paths, optimizers, or Python
     objects.
+
+    Optional model.file_metadata carries primitive file-format settings such as GPUMD
+    neighbor capacities separately from the learned state.
     """
-    parameter = next(model.parameters(), None)
-    dtype = parameter.dtype if parameter is not None else torch.get_default_dtype()
+    dtype = model.floating_dtype(torch.get_default_dtype())
+    model_options = dict(config["model"])
+    if model.zbl is not None:
+        radii = {"cutoff": model.zbl.cutoff}
+        if (model.zbl.inner_cutoff != model.zbl.cutoff / 2
+                or "inner_cutoff" in model_options.get("zbl", {})):
+            radii["inner_cutoff"] = model.zbl.inner_cutoff
+        model_options["zbl"] = radii
+    elif "zbl" in model_options:
+        raise ValueError("Save configuration enables ZBL but the model has no ZBL correction")
     payload = {
         "format": "abfml.model", "version": 1,
         "config": {"common": {**config["common"], "dtype": str(dtype).split('.')[-1]},
-                   "model": config["model"],
+                   "model": model_options,
                    "model_modules": list(config.get("model_modules", ()))},
         "model_module_files": module_files(config),
         "model_state": {key: value.detach().cpu() for key, value in model.state_dict().items()},
     }
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    torch.save(payload, temporary)
-    temporary.replace(path)
+    if getattr(model, "file_metadata", None):
+        payload["metadata"] = model.file_metadata
+    with atomic_output(path) as stream:
+        torch.save(payload, stream)
 
 
 def load_model(source, *, device="cpu", dtype=None) -> AtomicModel:
@@ -91,6 +118,8 @@ def load_model(source, *, device="cpu", dtype=None) -> AtomicModel:
         model = build_model(config["model"]["name"], **kwargs)
         model.to(dtype=getattr(torch, common.dtype))
         model.load_state_dict(payload["model_state"], strict=True)
+        if "metadata" in payload:
+            model.file_metadata = payload["metadata"]
     model.to(device=device, dtype=dtype)
     model.eval()
     return model

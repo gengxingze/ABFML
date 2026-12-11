@@ -1,6 +1,7 @@
 """Atomic model contracts and shared mechanics."""
 
 from abc import ABC, abstractmethod
+from itertools import chain
 from typing import Optional
 import torch
 from torch import nn
@@ -30,6 +31,7 @@ class AtomicModel(nn.Module, ABC):
         cutoff: Optional[float] = None,
     ) -> None:
         super().__init__()
+        self.zbl = None
         self.type_map = None if type_map is None else list(type_map)
         if cutoff is not None:
             self.cutoff = float(cutoff)
@@ -49,6 +51,11 @@ class AtomicModel(nn.Module, ABC):
     def compute(self, inputs: ModelInput) -> ModelOutput:
         """Predict energy, forces, or other physical properties in a concrete model."""
         raise NotImplementedError
+
+    def floating_dtype(self, fallback: torch.dtype) -> torch.dtype:
+        """Resolve precision for trainable models and fixed potentials with only buffers."""
+        return next((t.dtype for t in chain(self.parameters(), self.buffers())
+                     if t.is_floating_point()), fallback)
 
     def to_dense(
         self,
@@ -214,6 +221,19 @@ class AtomicModel(nn.Module, ABC):
                     )
             else:
                 raise ValueError("energy must be a scalar or a 1D tensor")
+
+        if self.zbl is not None:
+            if outputs.energy is None or outputs.virial is not None or outputs.atomic_virial is not None:
+                raise ValueError("ZBL requires energy and a virial derived from that energy")
+            correction = self.zbl(inputs)
+            if outputs.atomic_energies is not None:
+                outputs.atomic_energies = outputs.atomic_energies + correction
+            if n_structures == 1:
+                outputs.energy = outputs.energy + correction.sum()
+            else:
+                if center_batch is None:
+                    raise ValueError("Batched ZBL requires center_batch")
+                outputs.energy = outputs.energy.index_add(0, center_batch, correction)
 
         if self.force_mode == "autograd":
             if outputs.energy is None:
